@@ -131,9 +131,12 @@ def choose_actions(scores, epsilon, rng):
     return np.where(explore, random_roads, scores.argmax(axis=1))
 
 
-def train(limit, neural, seed, *, gamma=GAMMA, batch=BATCH, learning_rate=None):
+def train(limit, neural, seed, *, gamma=GAMMA, batch=BATCH, learning_rate=None,
+          on_batch_end=None, checkpoint_path=None):
     if batch < 1:
         raise ValueError("batch должен быть положительным")
+    if checkpoint_path is not None and not neural:
+        raise ValueError("чекпойнт содержит веса нейросети")
     if learning_rate is None:
         learning_rate = NEURAL_RATE if neural else TABLE_RATE
 
@@ -177,10 +180,30 @@ def train(limit, neural, seed, *, gamma=GAMMA, batch=BATCH, learning_rate=None):
                 update_table(table, states, actions, rewards, next_states,
                              gamma=gamma, learning_rate=learning_rate)
 
+        if on_batch_end is not None:
+            # проверяем текущую политику после группы эпизодов
+            scores = predict(network.inputs, network.parameters)[1] if neural else table
+            on_batch_end(episode + batch_size, scores.argmax(axis=1))
+
     # для каждого состояния оставляем дорогу с наибольшей оценкой
     if neural:
+        if checkpoint_path is not None:
+            # сохраняем веса обеих полносвязных матриц и их смещения
+            np.savez_compressed(checkpoint_path, qmax=limit,
+                                hidden_weights=network.parameters[0], hidden_bias=network.parameters[1],
+                                output_weights=network.parameters[2], output_bias=network.parameters[3])
         _, table = predict(network.inputs, network.parameters)
     return table.argmax(axis=1)
+
+
+def load_neural_checkpoint(path):
+    # восстанавливаем политику из сохраненных весов без повторного обучения
+    with np.load(path, allow_pickle=False) as checkpoint:
+        limit = int(checkpoint["qmax"].item())
+        weights = [checkpoint[key] for key in
+                   ("hidden_weights", "hidden_bias", "output_weights", "output_bias")]
+    _, scores = predict(network_inputs(limit), weights)
+    return limit, scores.argmax(axis=1)
 
 
 def mean_wait_for_departed(arrivals, final_queue, queue_area):
